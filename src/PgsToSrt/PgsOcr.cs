@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Nikse.SubtitleEdit.Core.Common;
@@ -144,7 +145,27 @@ public class PgsOcr
         using var image = GetPix(bitmap);
         using var page = engine.Process(image, PageSegMode.Auto);
 
-        return page.Text?.Trim();
+        return NormalizeOcrText(page.Text);
+    }
+
+    private static string NormalizeOcrText(
+        string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return string.Empty;
+        }
+
+        var normalizedLineEndings = text
+            .Replace("\r\n", "\n")
+            .Replace('\r', '\n');
+
+        return Regex
+            .Replace(
+                normalizedLineEndings,
+                @"\n(?:[ \t]*\n)+",
+                "\n")
+            .Trim();
     }
 
     private static void PrepareOcrInput(
