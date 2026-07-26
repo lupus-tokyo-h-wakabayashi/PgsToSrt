@@ -11,6 +11,8 @@ using Nikse.SubtitleEdit.Core.SubtitleFormats;
 using PgsToSrt.BluRaySup;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
+using SixLabors.ImageSharp.Processing;
+using SixLabors.ImageSharp.Processing.Processors.Transforms;
 using TesseractOCR;
 using TesseractOCR.Enums;
 
@@ -136,12 +138,48 @@ public class PgsOcr
     {
         using var bitmap = GetSubtitleBitmap(index);
 
+        PrepareOcrInput(bitmap);
         SaveOcrInputDiagnostic(bitmap, index);
 
         using var image = GetPix(bitmap);
         using var page = engine.Process(image, PageSegMode.Auto);
 
         return page.Text?.Trim();
+    }
+
+    private static void PrepareOcrInput(
+        Image<Rgba32> bitmap)
+    {
+        var originalWidth = bitmap.Width;
+        var originalHeight = bitmap.Height;
+
+        bitmap.ProcessPixelRows(accessor =>
+        {
+            for (var y = 0; y < accessor.Height; y++)
+            {
+                var row = accessor.GetRowSpan(y);
+
+                for (var x = 0; x < row.Length; x++)
+                {
+                    var pixel = row[x];
+
+                    row[x] =
+                        pixel.R == 230 &&
+                        pixel.G == 253 &&
+                        pixel.B == 254
+                            ? new Rgba32(0, 0, 0, 255)
+                            : new Rgba32(255, 255, 255, 255);
+                }
+            }
+        });
+
+        bitmap.Mutate(context =>
+            context.Resize(
+                originalWidth * 2,
+                originalHeight * 2,
+                KnownResamplers.NearestNeighbor
+            )
+        );
     }
 
     private void SaveOcrInputDiagnostic(
