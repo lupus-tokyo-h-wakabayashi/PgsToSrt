@@ -18,11 +18,16 @@ namespace PgsToSrt;
 
 public class PgsOcr
 {
+    private const string OcrDiagnosticDirectoryEnvironmentVariable =
+        "PGSTOSRT_OCR_DIAGNOSTIC_DIR";
+
     private readonly Microsoft.Extensions.Logging.ILogger _logger;
-    private readonly Subtitle _subtitle = new ();
+    private readonly Subtitle _subtitle = new();
+
     private readonly string _tesseractVersion;
     private readonly string _libLeptName;
     private readonly string _libLeptVersion;
+    private readonly string _ocrDiagnosticDirectory;
     private List<BluRaySupParserImageSharp.PcsData> _bluraySubtitles;
 
     public string TesseractDataPath { get; set; }
@@ -34,6 +39,20 @@ public class PgsOcr
         _tesseractVersion = tesseractVersion;
         _libLeptName = libLeptName;
         _libLeptVersion = libLeptVersion;
+        _ocrDiagnosticDirectory =
+            Environment.GetEnvironmentVariable(
+                OcrDiagnosticDirectoryEnvironmentVariable
+            )?.Trim() ?? string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(_ocrDiagnosticDirectory))
+        {
+            Directory.CreateDirectory(_ocrDiagnosticDirectory);
+
+            _logger.LogInformation(
+                "PGS OCR input diagnostics enabled. Output directory: {OutputDirectory}",
+                _ocrDiagnosticDirectory
+            );
+        }
     }
 
     public bool ToSrt(List<BluRaySupParserImageSharp.PcsData> subtitles, string outputFileName)
@@ -116,10 +135,152 @@ public class PgsOcr
     private string GetText(Engine engine, int index)
     {
         using var bitmap = GetSubtitleBitmap(index);
+
+        SaveOcrInputDiagnostic(bitmap, index);
+
         using var image = GetPix(bitmap);
         using var page = engine.Process(image, PageSegMode.Auto);
 
         return page.Text?.Trim();
+    }
+
+    private void SaveOcrInputDiagnostic(
+        Image<Rgba32> bitmap,
+        int index)
+    {
+        if (string.IsNullOrWhiteSpace(_ocrDiagnosticDirectory))
+        {
+            return;
+        }
+
+        var subtitleNumber = index + 1;
+        var outputFileName =
+            $"ocr-input-{subtitleNumber:D4}.png";
+        var outputFilePath =
+            Path.Combine(
+                _ocrDiagnosticDirectory,
+                outputFileName
+            );
+
+        bitmap.SaveAsPng(outputFilePath);
+
+        var bounds = GetNonTransparentBounds(bitmap);
+
+        if (bounds == null)
+        {
+            _logger.LogInformation(
+                "PGS OCR input {SubtitleNumber}: " +
+                "file={FileName}, image={ImageWidth}x{ImageHeight}, " +
+                "nonTransparent=none",
+                subtitleNumber,
+                outputFileName,
+                bitmap.Width,
+                bitmap.Height
+            );
+
+            return;
+        }
+
+        var (
+            left,
+            top,
+            right,
+            bottom
+        ) = bounds.Value;
+
+        var nonTransparentWidth =
+            right - left + 1;
+        var nonTransparentHeight =
+            bottom - top + 1;
+        var rightMargin =
+            bitmap.Width - right - 1;
+        var bottomMargin =
+            bitmap.Height - bottom - 1;
+
+        _logger.LogInformation(
+            "PGS OCR input {SubtitleNumber}: " +
+            "file={FileName}, image={ImageWidth}x{ImageHeight}, " +
+            "bounds=({Left},{Top})-({Right},{Bottom}), " +
+            "content={ContentWidth}x{ContentHeight}, " +
+            "margins=left:{LeftMargin},top:{TopMargin}," +
+            "right:{RightMargin},bottom:{BottomMargin}",
+            subtitleNumber,
+            outputFileName,
+            bitmap.Width,
+            bitmap.Height,
+            left,
+            top,
+            right,
+            bottom,
+            nonTransparentWidth,
+            nonTransparentHeight,
+            left,
+            top,
+            rightMargin,
+            bottomMargin
+        );
+    }
+
+    private static (
+        int Left,
+        int Top,
+        int Right,
+        int Bottom
+    )? GetNonTransparentBounds(
+        Image<Rgba32> bitmap)
+    {
+        var left = bitmap.Width;
+        var top = bitmap.Height;
+        var right = -1;
+        var bottom = -1;
+
+        bitmap.ProcessPixelRows(accessor =>
+        {
+            for (var y = 0; y < accessor.Height; y++)
+            {
+                var row = accessor.GetRowSpan(y);
+
+                for (var x = 0; x < row.Length; x++)
+                {
+                    if (row[x].A == 0)
+                    {
+                        continue;
+                    }
+
+                    if (x < left)
+                    {
+                        left = x;
+                    }
+
+                    if (x > right)
+                    {
+                        right = x;
+                    }
+
+                    if (y < top)
+                    {
+                        top = y;
+                    }
+
+                    if (y > bottom)
+                    {
+                        bottom = y;
+                    }
+                }
+            }
+        });
+
+        if (right < 0 || bottom < 0)
+        {
+            return null;
+        }
+
+        return (
+            left,
+            top,
+            right,
+            bottom
+        );
     }
 
     private static TesseractOCR.Pix.Image GetPix(Image<Rgba32> bitmap)
