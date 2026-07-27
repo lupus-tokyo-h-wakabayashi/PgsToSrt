@@ -139,13 +139,29 @@ public class PgsOcr
     {
         using var bitmap = GetSubtitleBitmap(index);
 
+        SaveOcrSourceDiagnostic(bitmap, index);
         PrepareOcrInput(bitmap);
         SaveOcrInputDiagnostic(bitmap, index);
 
         using var image = GetPix(bitmap);
-        using var page = engine.Process(image, PageSegMode.Auto);
 
-        return NormalizeOcrText(page.Text);
+        using (var page = engine.Process(
+                   image,
+                   PageSegMode.Auto))
+        {
+            var text = NormalizeOcrText(page.Text);
+
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                return text;
+            }
+        }
+
+        using var fallbackPage = engine.Process(
+            image,
+            PageSegMode.RawLine);
+
+        return NormalizeOcrText(fallbackPage.Text);
     }
 
     private static string NormalizeOcrText(
@@ -168,38 +184,59 @@ public class PgsOcr
             .Trim();
     }
 
+    private void SaveOcrSourceDiagnostic(
+        Image<Rgba32> bitmap,
+        int index)
+    {
+        if (string.IsNullOrWhiteSpace(_ocrDiagnosticDirectory))
+        {
+            return;
+        }
+
+        var subtitleNumber = index + 1;
+        var outputFileName =
+            $"ocr-source-{subtitleNumber:D4}.png";
+        var outputFilePath =
+            Path.Combine(
+                _ocrDiagnosticDirectory,
+                outputFileName
+            );
+
+        bitmap.SaveAsPng(outputFilePath);
+    }
+
     private static void PrepareOcrInput(
         Image<Rgba32> bitmap)
     {
         var originalWidth = bitmap.Width;
         var originalHeight = bitmap.Height;
 
-        bitmap.ProcessPixelRows(accessor =>
-        {
-            for (var y = 0; y < accessor.Height; y++)
+        bitmap.ProcessPixelRows(
+            accessor =>
             {
-                var row = accessor.GetRowSpan(y);
-
-                for (var x = 0; x < row.Length; x++)
+                for (var y = 0; y < accessor.Height; y++)
                 {
-                    var pixel = row[x];
+                    var row = accessor.GetRowSpan(y);
 
-                    row[x] =
-                        pixel.R == 230 &&
-                        pixel.G == 253 &&
-                        pixel.B == 254
-                            ? new Rgba32(0, 0, 0, 255)
-                            : new Rgba32(255, 255, 255, 255);
+                    for (var x = 0; x < row.Length; x++)
+                    {
+                        var pixel = row[x];
+
+                        row[x] = pixel.A == 0
+                            ? Color.White
+                            : Color.Black;
+                    }
                 }
             }
-        });
+        );
 
-        bitmap.Mutate(context =>
-            context.Resize(
-                originalWidth * 2,
-                originalHeight * 2,
-                KnownResamplers.NearestNeighbor
-            )
+        bitmap.Mutate(
+            context =>
+                context.Resize(
+                    originalWidth * 2,
+                    originalHeight * 2,
+                    KnownResamplers.NearestNeighbor
+                )
         );
     }
 
